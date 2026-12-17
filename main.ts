@@ -8,13 +8,28 @@
  * must be written character for character, so it lives as a literal line
  * array: joining explicit lines keeps the payload auditable and immune to
  * editor reflow or accidental escape mangling.
+ *
+ * Pipeline: build -> write -> verify. Write and verify are separate steps so
+ * a bad payload can never be reported as a success.
  */
 
-const ENTRY_DIR = "/output";
+/* An env var set to "" or "   " must not collapse the target to "/entry.txt",
+   and a trailing slash must not produce "//entry.txt". */
+function resolveEntryDir(raw: string | undefined): string {
+  const value = (raw || "").trim();
+  if (value.length === 0) return "/output";
+  return value.replace(/\/+$/, "") || "/";
+}
+
+const ENTRY_DIR = resolveEntryDir(
+  (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process?.env
+    ?.MAKEFUN_OUTPUT_DIR,
+);
 const ENTRY_PATH = `${ENTRY_DIR}/entry.txt`;
 const MIN_CHARS = 1;
 const MAX_CHARS = 800;
 const DIR_MODE = 0o755;
+const FILE_MODE = 0o644;
 
 const ENTRY_LINES: readonly string[] = [
   "Vanilla-Coffee Room Scent",
@@ -52,9 +67,12 @@ function say(line: string): void {
 }
 
 function writeEntry(text: string, dir: string, target: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: DIR_MODE });
-  fs.chmodSync(dir, DIR_MODE);
-  fs.writeFileSync(target, text, { encoding: "utf8", mode: 0o644 });
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+    fs.writeFileSync(target, text, { encoding: "utf8", mode: FILE_MODE });
+  } catch (err) {
+    throw new Error(`failed to write entry.txt at ${target}: ${(err as Error).message}`);
+  }
 }
 
 function utf8Length(s: string): number {
@@ -98,5 +116,14 @@ function verifyEntry(target: string, expected: string): void {
   say(`length check: ${chars} within ${MIN_CHARS}..${MAX_CHARS} OK`);
 }
 
-writeEntry(ENTRY_TEXT, ENTRY_DIR, ENTRY_PATH);
-verifyEntry(ENTRY_PATH, ENTRY_TEXT);
+try {
+  writeEntry(ENTRY_TEXT, ENTRY_DIR, ENTRY_PATH);
+  verifyEntry(ENTRY_PATH, ENTRY_TEXT);
+} catch (err) {
+  proc.stdout.write(`FAILED: ${(err as Error).message}\n`);
+  (globalThis as unknown as { process: { exit(code: number): never } }).process.exit(1);
+}
+
+/* Round-trip confirmed: the file on disk is byte-identical to the fixed body
+   and fits the scorer's 1..800 character window. Safe to exit 0. */
+say(`entry.txt verified against the fixed body; ${MAX_CHARS} char ceiling respected`);
